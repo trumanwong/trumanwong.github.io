@@ -1,0 +1,20 @@
+{
+  "updatedAt": "2026-12-23T03:07:20Z",
+  "models": {
+    "hayao.onnx": {
+      "url": "https://huggingface.co/vumichien/AnimeGANv2_Hayao/resolve/main/AnimeGANv2_Hayao.onnx",
+      "size": 8649739,
+      "sha256": "5a84ca468f3c4fd891fe8c883a3a507ed3e463f4f059985735f6449dae7590b5"
+    },
+    "shinkai.onnx": {
+      "url": "https://huggingface.co/vumichien/AnimeGANv2_Shinkai/resolve/main/AnimeGANv2_Shinkai.onnx",
+      "size": 8649278,
+      "sha256": "4b57475c2bdc71348a52e6d495abc9e346242619fdb0e519a2957c7c7885c4bb"
+    },
+    "paprika.onnx": {
+      "url": "https://huggingface.co/vumichien/AnimeGANv2_Paprika/resolve/main/AnimeGANv2_Paprika.onnx",
+      "size": 8649729,
+      "sha256": "b0a00eb337092b446e6df9d92f7a5de804880b093b229baf2e9e2ba4696b01a"
+    }
+  }
+}
