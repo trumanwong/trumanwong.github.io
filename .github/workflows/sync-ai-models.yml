@@ -17,77 +17,131 @@ jobs:
       - name: Checkout CDN repository
         uses: actions/checkout@v4
 
-      - name: Download latest AnimeGANv2 ONNX models & check SHA-256
+      - name: Download latest AnimeGANv2 & PP-OCRv5 ONNX models & check SHA-256
         run: |
           set -euo pipefail
-          mkdir -p models/animegan
+          mkdir -p models/animegan models/ppocrv5
 
           python3 - <<'PY'
-          import hashlib, json, os, shutil, urllib.request
+          import hashlib, json, os, re, shutil, urllib.request
           from datetime import datetime, timezone
 
-          sources = {
-              "hayao.onnx": "https://huggingface.co/vumichien/AnimeGANv2_Hayao/resolve/main/AnimeGANv2_Hayao.onnx",
-              "shinkai.onnx": "https://huggingface.co/vumichien/AnimeGANv2_Shinkai/resolve/main/AnimeGANv2_Shinkai.onnx",
-              "paprika.onnx": "https://huggingface.co/vumichien/AnimeGANv2_Paprika/resolve/main/AnimeGANv2_Paprika.onnx",
-          }
-
-          out_dir = "models/animegan"
-          manifest_path = os.path.join(out_dir, "manifest.json")
-          prev = {}
-          if os.path.exists(manifest_path):
-              with open(manifest_path, "r", encoding="utf-8") as f:
-                  prev = json.load(f).get("models", {})
-
-          changed = False
-          models = {}
-          for filename, url in sources.items():
-              tmp = os.path.join(out_dir, f".{filename}.tmp")
-              dst = os.path.join(out_dir, filename)
+          def fetch_bytes(url: str) -> bytes:
               req = urllib.request.Request(url, headers={"User-Agent": "github-actions-model-sync/1.0"})
-              with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as f:
-                  shutil.copyfileobj(resp, f)
-              size = os.path.getsize(tmp)
-              if size < 1_000_000:
-                  os.remove(tmp)
-                  raise RuntimeError(f"Downloaded {filename} looks too small ({size} bytes), aborting.")
-              h = hashlib.sha256()
-              with open(tmp, "rb") as f:
-                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                      h.update(chunk)
-              sha = h.hexdigest()
-              old_sha = prev.get(filename, {}).get("sha256")
-              if not os.path.exists(dst) or sha != old_sha:
-                  os.replace(tmp, dst)
-                  changed = True
-                  print(f"Updated {filename}: {size} bytes, sha256={sha}")
-              else:
-                  os.remove(tmp)
-                  print(f"Unchanged {filename}: sha256={sha}")
-              models[filename] = {
-                  "url": url,
-                  "size": size,
-                  "sha256": sha,
-              }
+              with urllib.request.urlopen(req, timeout=180) as resp:
+                  return resp.read()
 
-          if changed or not os.path.exists(manifest_path):
-              manifest = {
-                  "updatedAt": datetime.now(timezone.utc).isoformat(),
-                  "models": models,
+          def sha256_bytes(data: bytes) -> str:
+              return hashlib.sha256(data).hexdigest()
+
+          def sync_group(out_dir: str, sources: dict, min_sizes: dict) -> bool:
+              manifest_path = os.path.join(out_dir, "manifest.json")
+              prev = {}
+              if os.path.exists(manifest_path):
+                  with open(manifest_path, "r", encoding="utf-8") as f:
+                      prev = json.load(f).get("models", {})
+              changed = False
+              models = {}
+              for filename, url in sources.items():
+                  data = fetch_bytes(url)
+                  size = len(data)
+                  min_size = min_sizes.get(filename, 1000)
+                  if size < min_size:
+                      raise RuntimeError(f"Downloaded {filename} looks too small ({size} bytes), aborting.")
+                  sha = sha256_bytes(data)
+                  dst = os.path.join(out_dir, filename)
+                  old_sha = prev.get(filename, {}).get("sha256")
+                  if not os.path.exists(dst) or sha != old_sha:
+                      with open(dst, "wb") as f:
+                          f.write(data)
+                      changed = True
+                      print(f"Updated {dst}: {size} bytes, sha256={sha}")
+                  else:
+                      print(f"Unchanged {dst}: sha256={sha}")
+                  models[filename] = {"url": url, "size": size, "sha256": sha}
+              if changed or not os.path.exists(manifest_path):
+                  manifest = {"updatedAt": datetime.now(timezone.utc).isoformat(), "models": models}
+                  with open(manifest_path, "w", encoding="utf-8") as f:
+                      json.dump(manifest, f, indent=2)
+                      f.write("\n")
+              return changed
+
+          def extract_dict_from_yaml(text: str) -> list:
+              lines = text.splitlines()
+              chars = []
+              in_dict = False
+              for raw in lines:
+                  if not in_dict:
+                      if re.match(r"^\s*character_dict:\s*$", raw):
+                          in_dict = True
+                      continue
+                  if raw.startswith("  - "):
+                      val = raw[4:]
+                      if len(val) >= 2 and val.startswith("'") and val.endswith("'"):
+                          val = val[1:-1].replace("''", "'")
+                      elif len(val) >= 2 and val.startswith('"') and val.endswith('"'):
+                          val = json.loads(val)
+                      chars.append(val)
+                  elif raw.strip() != "":
+                      break
+              return chars
+
+          sync_group(
+              "models/animegan",
+              {
+                  "hayao.onnx": "https://huggingface.co/vumichien/AnimeGANv2_Hayao/resolve/main/AnimeGANv2_Hayao.onnx",
+                  "shinkai.onnx": "https://huggingface.co/vumichien/AnimeGANv2_Shinkai/resolve/main/AnimeGANv2_Shinkai.onnx",
+                  "paprika.onnx": "https://huggingface.co/vumichien/AnimeGANv2_Paprika/resolve/main/AnimeGANv2_Paprika.onnx",
+              },
+              {"hayao.onnx": 1_000_000, "shinkai.onnx": 1_000_000, "paprika.onnx": 1_000_000},
+          )
+
+          ppocr_dir = "models/ppocrv5"
+          ppocr_changed = sync_group(
+              ppocr_dir,
+              {
+                  "det.onnx": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx",
+                  "rec.onnx": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx",
+              },
+              {"det.onnx": 1_000_000, "rec.onnx": 5_000_000},
+          )
+
+          yml_url = "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml"
+          dict_chars = extract_dict_from_yaml(fetch_bytes(yml_url).decode("utf-8"))
+          if len(dict_chars) < 18000:
+              raise RuntimeError(f"Unexpected PP-OCRv5 dict length: {len(dict_chars)}")
+          dict_bytes = ("\n".join(dict_chars) + "\n").encode("utf-8")
+          dict_sha = sha256_bytes(dict_bytes)
+          dict_dst = os.path.join(ppocr_dir, "dict.txt")
+          manifest_path = os.path.join(ppocr_dir, "manifest.json")
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              ppocr_manifest = json.load(f)
+          old_dict_sha = ppocr_manifest.get("models", {}).get("dict.txt", {}).get("sha256")
+          if not os.path.exists(dict_dst) or dict_sha != old_dict_sha or ppocr_changed:
+              if not os.path.exists(dict_dst) or dict_sha != old_dict_sha:
+                  with open(dict_dst, "wb") as f:
+                      f.write(dict_bytes)
+                  print(f"Updated {dict_dst}: {len(dict_chars)} entries, {len(dict_bytes)} bytes")
+              ppocr_manifest["updatedAt"] = datetime.now(timezone.utc).isoformat()
+              ppocr_manifest.setdefault("models", {})["dict.txt"] = {
+                  "url": yml_url,
+                  "size": len(dict_bytes),
+                  "sha256": dict_sha,
+                  "entries": len(dict_chars),
               }
               with open(manifest_path, "w", encoding="utf-8") as f:
-                  json.dump(manifest, f, indent=2)
+                  json.dump(ppocr_manifest, f, indent=2)
                   f.write("\n")
           PY
 
       - name: Commit and push updated models
         run: |
-          if [ -z "$(git status --porcelain models/animegan)" ]; then
+          if [ -z "$(git status --porcelain models)" ]; then
             echo "No model updates detected."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add models/animegan
-          git commit -m "chore: sync AnimeGANv2 ONNX models"
+          git add models
+          git commit -m "chore: sync AI ONNX models"
           git push
